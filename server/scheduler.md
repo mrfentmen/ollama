@@ -3,20 +3,24 @@
 `sched.go` decides which models are loaded, on which GPU, and how much context
 each one gets.
 
-The main rule: **a model gets the longest context that fits, up to its maximum.**
-Agents need long contexts, so this comes before keeping several models loaded.
+With automatic context, llama-server fits the new model around what's already
+loaded. A chat model can give up some context to keep an embedding model on the
+GPU. That saves two model loads on every question.
 
 ## Loading a model
 
-1. If the model is already loaded with settings that suit the request, use it. A
-   request that doesn't set a context length doesn't use a model that was loaded with
-   a shorter one. Otherwise it waits its turn, because models load one at a time.
-2. Start llama-server on the GPU with the most free memory. llama-server measures
-   what fits and picks the context. The scheduler doesn't estimate how much memory
-   a model needs.
+1. Reuse an already loaded model if its settings suit the request. An automatic
+   context stays the same even if more memory becomes available. Otherwise the
+   request waits its turn, because models load one at a time.
+2. Start llama-server on the GPU with the most free memory. Its `--fit` option
+   measures what fits and picks the context.
 3. If the full context doesn't fit on one GPU, try all of them together.
-4. If it still doesn't fit and other models are loaded, unload one and try again.
-5. With nothing left to unload, load the model with the context that does fit.
+4. Keep the other models loaded if all the new model's layers fit on the GPUs
+   with at least 4k context, or 16k for requests with tools, up to the model's
+   own limit. If the model file alone is larger than the free memory, skip
+   trying a shorter context. An explicit context length always stays fixed.
+5. If more room is needed, unload a model on those GPUs and try again. With
+   nothing left to unload, some layers can run on the CPU.
 
 A model is unloaded 5 minutes after its last request (`OLLAMA_KEEP_ALIVE`). With a
 negative `keep_alive`, it stays until another model needs the room.
@@ -30,8 +34,8 @@ negative `keep_alive`, it stays until another model needs the room.
 | Even the minimum doesn't fit on the GPU, or `num_gpu` keeps part of the model off it | The minimum: 4k, or 16k for requests with tools. Part of the model runs on the CPU |
 | There is no GPU, or `num_gpu` is 0 | The most that fits in half of the RAM, or the minimum |
 
-For example, Gemma 4 e4b gets 4k on a 4 GB card, 26k on 6 GB, and its full 131k on
-8 GB.
+For example, on an 8 GB RTX 4060, Gemma 4 E4B got 124,160 tokens on its own
+and 80,384 with EmbeddingGemma already loaded.
 
 Embedding and decision models follow the same rules. With `OLLAMA_NUM_PARALLEL`, this
 is the context of each request. In a container with a memory limit, models without a
@@ -39,17 +43,18 @@ GPU, or on one that shares the RAM, stay within the limit.
 
 ## Multiple models
 
-A second model loads next to the first only if it gets its full context. To make
-room, the scheduler unloads the idle model with the shortest `keep_alive`, or the one
-used longest ago if that's the same for all. If all of them are busy, it waits for one
-to finish. New requests for that one then wait for their turn, so a busy model can't
+The first model keeps the context it got when it loaded. A second model uses the
+memory left over. If it needs more room, the scheduler unloads the idle model
+with the shortest `keep_alive`, or the one used longest ago if that's the same
+for all. If all of them are busy, it waits for one to finish. New requests
+for that one then wait for their turn, so a busy model can't
 keep another from loading. If the room isn't needed anymore, for example because the
 waiting request was canceled, the busy model stays and takes requests again.
 
-RAG apps use an embedding model and a chat model for every question. If the two don't
-fit together with their full context, they are reloaded each time, which takes
-seconds. Setting a context length that leaves room for both avoids that. This should
-be uncommon for agents.
+Load order matters. If the chat model loads first and takes all the available
+space, the embedding model may have to evict it. Loading the embedding model
+first gives llama-server a chance to fit the chat context around it. Set
+`num_ctx` if a particular context length matters more than keeping both loaded.
 
 By default, up to three models per GPU can be loaded. `OLLAMA_MAX_LOADED_MODELS` sets
 a different total.

@@ -215,7 +215,7 @@ func runExplicitContext(t *testing.T, model string) {
 	}
 }
 
-// Other loaded models must not shorten a model's context.
+// A model can take a shorter context to share the GPU with another model.
 func runAutoContextSharing(t *testing.T, model string) {
 	models := []string{model, "llama3.2"}
 	ctx, client := autoContextClient(t, models...)
@@ -226,16 +226,23 @@ func runAutoContextSharing(t *testing.T, model string) {
 	}
 	for range 2 {
 		for _, model := range models {
+			got := checkAutoContext(ctx, t, client, autoContextRequest(model))
+			m, others := findRunning(ctx, t, client, model)
+			if m != nil && m.Runner != "mlx" && m.SizeVRAM > 0 && len(others) > 0 {
+				if partlyOnCPU(m) {
+					t.Errorf("%s moved layers to the CPU while sharing with %v", model, others)
+				}
+				continue
+			}
 			// Another GPU can have a little less memory than the best one.
-			if got := checkAutoContext(ctx, t, client, autoContextRequest(model)); got < alone[model]*9/10 {
+			if got < alone[model]*9/10 {
 				t.Errorf("%s: context is %d after other models were loaded, and %d alone", model, got, alone[model])
 			}
 		}
 	}
 }
 
-// Apps that take turns between embeddings and chat reload both models each time if
-// the chat model's full context doesn't fit. Setting a context length avoids that.
+// When both models fit on the GPU at 4k, automatic context should keep both too.
 func runAutoContextEmbed(t *testing.T) {
 	chatModel, embedModel := "llama3.2", "all-minilm"
 	ctx, client := autoContextClient(t, chatModel, embedModel)
@@ -245,9 +252,12 @@ func runAutoContextEmbed(t *testing.T) {
 			t.Fatalf("%s: %s", embedModel, err)
 		}
 	}
+	shared := true
 	for range 2 {
 		embed(nil)
 		checkAutoContext(ctx, t, client, autoContextRequest(chatModel))
+		_, others := findRunning(ctx, t, client, chatModel)
+		shared = shared && len(others) == 1
 	}
 
 	req := autoContextRequest(chatModel)
@@ -263,6 +273,9 @@ func runAutoContextEmbed(t *testing.T) {
 		}
 		if len(others) != 1 {
 			t.Errorf("loaded beside %s with a context of 4096: %v, want %s", chatModel, others, embedModel)
+		}
+		if m != nil && m.SizeVRAM > 0 && m.Runner != "mlx" && !shared {
+			t.Fatalf("%s and %s fit together at 4096 but were reloaded with automatic context", chatModel, embedModel)
 		}
 	}
 }

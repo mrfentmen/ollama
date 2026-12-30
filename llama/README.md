@@ -118,9 +118,11 @@ if the smallest one doesn't fit. Ollama passes:
 - `--fit-ctx`: the smallest context to accept, 4096, or 16384 when a request has
   tools. A context length set by the user is passed as `-c` instead, which fit
   doesn't change.
-- `-ub 1024`: how many tokens of a prompt to read at once, unless `num_batch` or
-  `LLAMA_ARG_UBATCH` is set. Newer GPUs read prompts up to 30% faster than with
-  llama-server's default of 512, and fit counts the extra memory. Embedding and
+- `-ub` controls how many prompt tokens to process at once. Ollama uses 1024
+  when targeting one GPU and keeps llama-server's default of 512 for multiple
+  GPUs or CPU only. Automatic context on Vulkan keeps 1024
+  because a larger context can push layers onto CPU on mixed GPUs. Explicit
+  `num_batch` and `LLAMA_ARG_UBATCH` still take precedence. Embedding and
   decision models have their own sizes.
 - `LLAMA_ARG_FIT_TARGET` (`--fit-target`): how much memory to leave free on each
   GPU. The default is 1024 MiB. Ollama adds `OLLAMA_GPU_OVERHEAD` and what fit
@@ -171,6 +173,8 @@ scheduler unloads another model. With nothing left to unload, it has fit measure
 and leave twice as much memory free: 2 GiB, then 4 GiB, and so on.
 
 The log line `cannot meet free memory target` tells Ollama that the full context
-doesn't fit. CI checks that it's still in `common/fit.cpp`. The context comes from
+doesn't fit. CI checks that it's still in `common/fit.cpp`. When sharing GPUs,
+Ollama lets fit finish and checks how many layers landed on the GPU before
+unloading another model. The context comes from
 `/props`, which gives it for one request. The logs give the total for all parallel
 requests.

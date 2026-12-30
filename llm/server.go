@@ -85,6 +85,8 @@ type LlamaServerConfig struct {
 	ContextShift bool
 	// FitContext loads the largest context that fits, with NumCtx as the minimum.
 	FitContext bool
+	// AllowReducedContext keeps other models loaded if all layers fit at NumCtx or above.
+	AllowReducedContext bool
 	// KeepProjectorOnGPU fails a load that runs out of memory, instead of moving the
 	// projector to the CPU, which makes images slow.
 	KeepProjectorOnGPU bool

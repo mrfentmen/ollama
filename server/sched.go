@@ -635,7 +635,8 @@ func (s *Scheduler) loadOn(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.
 			modelSize := modelFileSize(req.model.modelPaths()...)
 			loadGpus, launchOpts, canSpread = selectLlamaServerPlacement(systemInfo, gpus, modelSize, tryOneGPU, req.opts)
 			canSpread = canSpread && !explicitPartialGPUOffload(req.opts, f)
-			hasRoom := hasRoomFor(modelSize, availableMemory(systemInfo, loadGpus...))
+			available := availableMemory(systemInfo, loadGpus...)
+			hasRoom := hasRoomFor(modelSize, available)
 			launchOpts.NumBatch = llm.LlamaServerBatch(f, launchOpts)
 
 			launchOpts = s.applyLlamaServerMmapDefaults(req, launchOpts, systemInfo, loadGpus, f.KV().BlockCount(), modelSize, hasRoom)
@@ -643,6 +644,9 @@ func (s *Scheduler) loadOn(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.
 			config := llamaServerConfigForModel(req.model)
 			config.ContextShift = launchContextShift(req.shift, req.model)
 			config.FitContext = fitContext
+			// Try the other GPUs first. If even the model file exceeds free
+			// memory, don't wait for fit to try progressively fewer GPU layers.
+			config.AllowReducedContext = fitContext && !canSpread && len(loadGpus) > 0 && modelSize <= available
 			config.MaxCacheRAM = min(systemInfo.TotalMemory/8, llm.DefaultCacheRAM)
 			loadGpus = reserveRAM(&config, systemInfo, loadGpus, modelSize)
 			if fitContext {

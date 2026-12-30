@@ -2251,9 +2251,12 @@ func TestLlamaServerBatch(t *testing.T) {
 }
 
 func TestAppendBatchArgs(t *testing.T) {
+	auto := api.Options{Runner: api.Runner{NumGPU: -1}}
+	vulkan := ml.DeviceInfo{DeviceID: ml.DeviceID{Library: "Vulkan"}}
 	tests := []struct {
 		name        string
 		opts        api.Options
+		gpus        []ml.DeviceInfo
 		embedding   bool
 		fitContext  bool
 		numParallel int
@@ -2266,10 +2269,44 @@ func TestAppendBatchArgs(t *testing.T) {
 			want:        []string{"-b", "1024", "-ub", "1024"},
 		},
 		{
-			name:        "automatic generation only sets physical batch",
-			opts:        api.Options{},
+			name:        "one GPU only sets physical batch",
+			opts:        auto,
+			gpus:        []ml.DeviceInfo{{}},
 			numParallel: 1,
 			want:        []string{"-ub", "1024"},
+		},
+		{
+			name:       "split across GPUs uses llama-server default",
+			opts:       auto,
+			gpus:       []ml.DeviceInfo{{}, {}},
+			fitContext: true,
+		},
+		{
+			name:       "Vulkan keeps 1024 when fitting context",
+			opts:       auto,
+			gpus:       []ml.DeviceInfo{vulkan, vulkan},
+			fitContext: true,
+			want:       []string{"-ub", "1024"},
+		},
+		{
+			name: "Vulkan with fixed context uses llama-server default",
+			opts: auto,
+			gpus: []ml.DeviceInfo{vulkan, vulkan},
+		},
+		{
+			name: "no GPU uses llama-server default",
+			opts: auto,
+		},
+		{
+			name: "forced CPU uses llama-server default",
+			opts: api.Options{Runner: api.Runner{NumGPU: 0}},
+			gpus: []ml.DeviceInfo{{}},
+		},
+		{
+			name: "partial offload still targets one GPU",
+			opts: api.Options{Runner: api.Runner{NumGPU: 5}},
+			gpus: []ml.DeviceInfo{{}},
+			want: []string{"-ub", "1024"},
 		},
 		{
 			name:        "embedding caps batch to parallel context",
@@ -2292,6 +2329,7 @@ func TestAppendBatchArgs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := appendBatchArgs(nil, llamaServerLaunchConfig{
 				opts:        tt.opts,
+				gpus:        tt.gpus,
 				embedding:   tt.embedding,
 				numParallel: tt.numParallel,
 				config:      LlamaServerConfig{FitContext: tt.fitContext},
@@ -2305,7 +2343,7 @@ func TestAppendBatchArgs(t *testing.T) {
 	for _, env := range []string{"LLAMA_ARG_UBATCH", "LLAMA_ARG_MOE_CACHE_FIT"} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv(env, "1")
-			if got := appendBatchArgs(nil, llamaServerLaunchConfig{numParallel: 1}); got != nil {
+			if got := appendBatchArgs(nil, llamaServerLaunchConfig{opts: auto, gpus: []ml.DeviceInfo{{}}, numParallel: 1}); got != nil {
 				t.Fatalf("appendBatchArgs = %v, want the user's setting", got)
 			}
 		})
@@ -4841,6 +4879,52 @@ func TestLoadStopsWithoutFitLogs(t *testing.T) {
 		if errors.Is(err, ErrLoadRequiredFull) != requireFull {
 			t.Errorf("requireFull=%t: got %v", requireFull, err)
 		}
+	}
+}
+
+func TestLoadSharingGPU(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		minimum   int
+		fitted    int
+		layers    int
+		overflow  int
+		wantEvict bool
+	}{
+		{"shorter context", 4096, 58368, 29, 0, false},
+		{"at the minimum", 4096, 4096, 29, 0, false},
+		{"below tools minimum", 16384, 8192, 29, 0, true},
+		{"layers on CPU", 4096, 4096, 27, 0, true},
+		{"experts on CPU", 4096, 4096, 29, 1, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"status":"ok","default_generation_settings":{"n_ctx":%d}}`, tt.fitted)
+			}))
+			defer srv.Close()
+			s := &llamaServerRunner{
+				port:     srv.Listener.Addr().(*net.TCPAddr).Port,
+				cmd:      fakeRunningCmd(),
+				metadata: loadTestGGUF(t, gguftest.KV{"general.architecture": "llama", "llama.context_length": uint32(131072)}),
+			}
+			s.launch.config = LlamaServerConfig{FitContext: true, AllowReducedContext: true}
+			s.options.NumCtx = tt.minimum
+			w := &memoryParsingWriter{inner: io.Discard, runner: s}
+			fmt.Fprintln(w, "common_params_fit_impl: cannot meet free memory target of 1024 MiB")
+			fmt.Fprintf(w, "common_params_fit_impl: - CUDA0: %d layers (%d overflowing)\n", tt.layers, tt.overflow)
+			fmt.Fprintf(w, "load_tensors: offloaded %d/29 layers to GPU\n", tt.layers)
+			if s.doesNotFit.Load() != (tt.layers < 29 || tt.overflow > 0) {
+				t.Fatal("expected to stop before warmup only for CPU spill")
+			}
+			_, err := s.Load(t.Context(), ml.SystemInfo{}, nil, true)
+			if tt.wantEvict {
+				if !errors.Is(err, ErrLoadRequiredFull) {
+					t.Fatalf("got %v, want ErrLoadRequiredFull", err)
+				}
+			} else if err != nil || s.ContextLength() != tt.fitted {
+				t.Fatalf("context = %d, error = %v, want %d", s.ContextLength(), err, tt.fitted)
+			}
+		})
 	}
 }
 

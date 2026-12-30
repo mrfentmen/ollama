@@ -775,7 +775,15 @@ func appendBatchArgs(params []string, launch llamaServerLaunchConfig) []string {
 			return params
 		}
 	}
-	// Reads prompts faster than llama-server's default of 512. Fit counts the memory.
+	if len(launch.gpus) == 0 || opts.NumGPU == 0 {
+		return params
+	}
+	// Split models read prompts faster at llama-server's default of 512.
+	// On mixed Vulkan GPUs, fit used the savings for a longer context and
+	// pushed a layer onto the CPU. Keep 1024 there when fitting context.
+	if len(launch.gpus) > 1 && !(launch.config.FitContext && launch.gpus[0].Library == "Vulkan") {
+		return params
+	}
 	return append(params, "-ub", "1024")
 }
 
@@ -1236,8 +1244,8 @@ func imageTokenServerArgs(modelArch string) []string {
 
 // Load waits for llama-server to finish loading the model. llama-server loads
 // the model at startup and auto-detects GPU layers, so this just waits for
-// health to report ready. With requireFull it returns ErrLoadRequiredFull before
-// loading weights if the context doesn't fit in free GPU memory.
+// health to report ready. When sharing a GPU, let fit shorten the context
+// before deciding whether another model needs to be unloaded.
 func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, requireFull bool) ([]ml.DeviceID, error) {
 	slog.Info("loading model via llama-server", "model", s.modelPath)
 	s.requireFull = requireFull
@@ -1259,12 +1267,25 @@ func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, 
 	}
 
 	if s.launch.config.FitContext {
+		minimum := 0
+		if requireFull {
+			minimum = int(s.metadata.KV().ContextLength())
+			if s.launch.config.AllowReducedContext {
+				s.memoryMu.RLock()
+				fits := s.fullyOffloadedLocked()
+				s.memoryMu.RUnlock()
+				if !fits {
+					return nil, errors.Join(ErrLoadRequiredFull, s.stopProcess())
+				}
+				minimum = min(minimum, s.options.NumCtx)
+			}
+		}
 		numCtx, err := s.fittedContextLength(ctx)
 		if err != nil {
 			slog.Warn("could not read the fitted context length, using the minimum", "num_ctx", s.options.NumCtx, "error", err)
 		} else {
 			slog.Info("fitted context to free memory", "num_ctx", numCtx)
-			if requireFull && numCtx < int(s.metadata.KV().ContextLength()) {
+			if numCtx < minimum {
 				return nil, errors.Join(ErrLoadRequiredFull, s.stopProcess())
 			}
 			s.options.NumCtx = numCtx
@@ -1545,7 +1566,7 @@ func (s *llamaServerRunner) WaitUntilRunning(ctx context.Context) error {
 
 	for {
 		if s.requireFull && s.doesNotFit.Load() {
-			slog.Info("context does not fit in free memory", "elapsed", time.Since(s.loadStart))
+			slog.Info("model and context do not fit in free memory", "elapsed", time.Since(s.loadStart))
 			return errors.Join(ErrLoadRequiredFull, s.stopProcess())
 		}
 
@@ -3160,9 +3181,7 @@ func (s *llamaServerRunner) MemorySize() (total, vram uint64) {
 	memAuxCPU := s.memAuxCPU
 	memModelFileBacked := s.memModelFileBacked
 	memCPUMappedModel := s.memCPUMappedModel
-	totalLayers := s.totalLayers
-	gpuLayers := s.gpuLayers
-	gpuLayerOverflow := s.gpuLayerOverflow
+	fullyOffloaded := s.fullyOffloadedLocked()
 	s.memoryMu.RUnlock()
 
 	if memTotal > 0 {
@@ -3180,7 +3199,7 @@ func (s *llamaServerRunner) MemorySize() (total, vram uint64) {
 				total -= min(memCPUMappedModel, memModelFileBacked-modelSize)
 			}
 		}
-		if totalLayers > 0 && gpuLayers >= totalLayers && gpuLayerOverflow == 0 {
+		if fullyOffloaded {
 			total = vram + memAuxCPU
 		}
 		return total, vram
@@ -3192,6 +3211,10 @@ func (s *llamaServerRunner) MemorySize() (total, vram uint64) {
 		vram = total
 	}
 	return total, vram
+}
+
+func (s *llamaServerRunner) fullyOffloadedLocked() bool {
+	return s.totalLayers > 0 && s.gpuLayers >= s.totalLayers && s.gpuLayerOverflow == 0
 }
 
 // memoryParsingWriter tracks allocations per device from llama-server logs.
@@ -3350,6 +3373,10 @@ func (w *memoryParsingWriter) parsePlacementLocked(line string) {
 				w.draftOnCPU = loaded < total
 			} else {
 				s.gpuLayers, s.totalLayers = loaded, total
+				// Stop before warmup if even the shorter context moved layers to CPU.
+				if s.launch.config.AllowReducedContext && !s.fullyOffloadedLocked() {
+					s.doesNotFit.Store(true)
+				}
 			}
 		}
 	}
@@ -3363,7 +3390,7 @@ func (w *memoryParsingWriter) parsePlacementLocked(line string) {
 		}
 	}
 	// Logged before weights load, for one GPU ("target of 1024 MiB") or several ("targets on all devices").
-	if strings.Contains(line, "cannot meet free memory target") {
+	if !s.launch.config.AllowReducedContext && strings.Contains(line, "cannot meet free memory target") {
 		s.doesNotFit.Store(true)
 	}
 	if m := fitOverflowingLayersRegex.FindStringSubmatch(line); m != nil {

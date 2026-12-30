@@ -1576,15 +1576,17 @@ func hasLoadedRunner(s *Scheduler) bool {
 
 func TestSchedLlamaServerEvictsWhenVRAMInsufficient(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		loadedOn  string
-		used      uint64
-		free      uint64
-		wantEvict bool
+		name        string
+		loadedOn    string
+		used        uint64
+		free        uint64
+		wantShorter bool
+		wantEvict   bool
 	}{
-		{"same GPU", "0", 12 << 30, 10 << 30, true},
-		{"other GPU", "1", 12 << 30, 10 << 30, false},
-		{"small model on the same GPU", "0", 1 << 30, 10 << 30, true},
+		{"same GPU", "0", 12 << 30, 10 << 30, true, true},
+		{"other GPU", "1", 12 << 30, 10 << 30, true, false},
+		{"small model on the same GPU", "0", 1 << 30, 10 << 30, true, true},
+		{"even the model file is too large", "0", 24 << 30, 1, false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := InitScheduler(t.Context())
@@ -1594,12 +1596,13 @@ func TestSchedLlamaServerEvictsWhenVRAMInsufficient(t *testing.T) {
 				llama: &mockLlm{modelPath: "existing", vramByGPU: map[ml.DeviceID]uint64{loadedOn: tt.used}},
 				gpus:  []ml.DeviceID{loadedOn},
 			}
-			// The model's full context needs more than what's free.
+			// The test GGUF is tiny, but the runner reports it needs 20 GiB.
 			scenario := newScenarioRequestWithContext(t, t.Context(), "model", 20<<30, nil, nil, 131072)
 			scenario.req.numCtxAuto = true
 			scenario.req.opts.NumCtx = minAutoContext
 			s.newServerFn = func(_ ml.SystemInfo, _ []ml.DeviceInfo, _ string, _ *gguf.Model, _, _ []string, opts api.Options, _ int, config llm.LlamaServerConfig) (llm.LlamaServer, error) {
 				require.True(t, config.FitContext)
+				require.Equal(t, tt.wantShorter, config.AllowReducedContext)
 				require.Equal(t, 4096, opts.NumCtx)
 				return scenario.srv, nil
 			}
@@ -1676,7 +1679,10 @@ func TestSchedTriesOneGPUFirst(t *testing.T) {
 			scenario := newScenarioRequestWithContext(t, t.Context(), "model", tt.size, nil, nil, 131072)
 			scenario.req.numCtxAuto = true
 			var got []int
-			s.newServerFn = func(_ ml.SystemInfo, gpus []ml.DeviceInfo, _ string, _ *gguf.Model, _, _ []string, _ api.Options, _ int, _ llm.LlamaServerConfig) (llm.LlamaServer, error) {
+			s.newServerFn = func(_ ml.SystemInfo, gpus []ml.DeviceInfo, _ string, _ *gguf.Model, _, _ []string, _ api.Options, _ int, config llm.LlamaServerConfig) (llm.LlamaServer, error) {
+				if len(tt.gpus) == 2 && tt.gpus[0].Library == tt.gpus[1].Library {
+					require.Equal(t, len(gpus) == 2, config.AllowReducedContext)
+				}
 				got = append(got, len(gpus))
 				srv := &mockLlm{modelPath: scenario.srv.modelPath, vramSize: tt.size}
 				if len(got) == 1 {
