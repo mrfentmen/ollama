@@ -550,6 +550,13 @@ func runEmbedLargeInput(t *testing.T, models []string) {
 				{"large_input_512_words", 512},
 				{"very_large_input_800_words", 800},
 			}
+			long := maxContextLength(ctx, t, client, model) >= 8192
+			if long {
+				testCases = append(testCases, struct {
+					name       string
+					inputWords int
+				}{"more_than_it_loads_with_6000_words", 6000})
+			}
 
 			for _, tc := range testCases {
 				t.Run(tc.name, func(t *testing.T) {
@@ -576,6 +583,10 @@ func runEmbedLargeInput(t *testing.T, models []string) {
 
 					if len(res.Embeddings[0]) == 0 {
 						t.Fatal("expected non-empty embedding")
+					}
+
+					if long && res.PromptEvalCount < tc.inputWords {
+						t.Fatalf("read %d tokens of %d words", res.PromptEvalCount, tc.inputWords)
 					}
 
 					t.Logf("Successfully embedded %d words (%d tokens)", tc.inputWords, res.PromptEvalCount)

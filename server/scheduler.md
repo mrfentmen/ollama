@@ -37,9 +37,22 @@ negative `keep_alive`, it stays until another model needs the room.
 For example, on an 8 GB RTX 4060, Gemma 4 E4B got 124,160 tokens on its own
 and 80,384 with EmbeddingGemma already loaded.
 
-Embedding and decision models follow the same rules. With `OLLAMA_NUM_PARALLEL`, this
-is the context of each request. In a container with a memory limit, models without a
-GPU, or on one that shares the RAM, stay within the limit.
+Decision models follow the same rules. With `OLLAMA_NUM_PARALLEL`, this is the context
+of each request. In a container with a memory limit, models without a GPU, or on one
+that shares the RAM, stay within the limit.
+
+## Embedding models
+
+An embedding model loads with 4k context, or `num_ctx` if that's less, which leaves
+memory for a chat model. If an input is longer, it loads again with what that input
+needs, and keeps that until it's unloaded. Inputs are cut at `num_ctx`, or at the
+model's own limit.
+
+For example, `qwen3-embedding` takes 11.3 GB with its full 40k context and 5.7 GB with
+4k. On a 16 GB GPU, that leaves room for Llama 3.1 8B.
+
+Models such as `bge-m3` read an input in one go, so their batch is as large as their
+context.
 
 ## Multiple models
 

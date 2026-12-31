@@ -117,15 +117,17 @@ if the smallest one doesn't fit. Ollama passes:
 
 - `--fit-ctx` sets the minimum context per request to 4096, or 16384 with tools.
   For a fixed context, Ollama multiplies `num_ctx` or `OLLAMA_CONTEXT_LENGTH` by
-  the parallel request count and passes the total as `-c`. Ollama strips
+  the parallel request count and passes the total as `-c`. Embedding models get
+  what their inputs need as `-c`. Ollama strips
   `LLAMA_ARG_CTX_SIZE` from the subprocess environment because it would set a
   fixed total across all slots and prevent automatic context fitting.
 - `-ub` controls how many prompt tokens to process at once. Ollama uses 1024
   when targeting one GPU and keeps llama-server's default of 512 for multiple
   GPUs or CPU only. Automatic context on Vulkan keeps 1024
   because a larger context can push layers onto CPU on mixed GPUs. Explicit
-  `num_batch` and `LLAMA_ARG_UBATCH` still take precedence. Embedding and
-  decision models have their own sizes.
+  `num_batch` and `LLAMA_ARG_UBATCH` still take precedence. Decision models, and
+  embedding models that read an input in one go, get a batch as large as their
+  context. Other embedding models get 2048.
 - `LLAMA_ARG_FIT_TARGET` (`--fit-target`): how much memory to leave free on each
   GPU. The default is 1024 MiB. Ollama adds `OLLAMA_GPU_OVERHEAD` and what fit
   doesn't count:

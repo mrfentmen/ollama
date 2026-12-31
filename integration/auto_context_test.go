@@ -244,13 +244,19 @@ func runAutoContextSharing(t *testing.T, model string) {
 
 // When both models fit on the GPU at 4k, automatic context should keep both too.
 func runAutoContextEmbed(t *testing.T) {
-	chatModel, embedModel := "llama3.2", "all-minilm"
+	chatModel, embedModel := "llama3.2", "qwen3-embedding:0.6b" // it takes 4.6 GB with its full context
 	ctx, client := autoContextClient(t, chatModel, embedModel)
-	embed := func(options map[string]any) {
+	embedText := func(input string, options map[string]any) int {
 		t.Helper()
-		if _, err := client.Embed(ctx, &api.EmbedRequest{Model: embedModel, Input: "The sky is blue.", Options: options}); err != nil {
+		resp, err := client.Embed(ctx, &api.EmbedRequest{Model: embedModel, Input: input, Options: options})
+		if err != nil {
 			t.Fatalf("%s: %s", embedModel, err)
 		}
+		return resp.PromptEvalCount
+	}
+	embed := func(options map[string]any) {
+		t.Helper()
+		embedText("The sky is blue.", options)
 	}
 	shared := true
 	for range 2 {
@@ -258,6 +264,10 @@ func runAutoContextEmbed(t *testing.T) {
 		checkAutoContext(ctx, t, client, autoContextRequest(chatModel))
 		_, others := findRunning(ctx, t, client, chatModel)
 		shared = shared && len(others) == 1
+	}
+	// The other model must not make it read less of a long input.
+	if n := embedText(strings.Repeat("word ", 10000), nil); n < 10000 {
+		t.Errorf("%s read %d of 10000 tokens", embedModel, n)
 	}
 
 	req := autoContextRequest(chatModel)

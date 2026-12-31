@@ -76,10 +76,9 @@ number ::= ("-"? ([0-9] | [1-9] [0-9]*)) ("." [0-9]+)? ([eE] [-+]? [0-9]+)?
 ws ::= ([ \t\n] ws)?
 `
 
-// DefaultEmbeddingNumBatch is the default NumBatch used for embedding models
-// when neither the model nor the request specifies num_batch.
 const (
-	DefaultEmbeddingNumBatch             = 2048
+	// defaultEmbeddingNumBatch is for embedding models that can read an input in parts.
+	defaultEmbeddingNumBatch             = 2048
 	openEndedGenerationContextMultiplier = 10
 )
 
@@ -100,15 +99,24 @@ func FitDisabled() bool {
 
 // LlamaServerBatch returns the batch size to launch with.
 func LlamaServerBatch(f *gguf.Model, opts api.Options) int {
-	if f.KV().Uint("decision.block_count") == 0 {
-		return opts.NumBatch
+	kv := f.KV()
+	switch {
+	case kv.Uint("decision.block_count") > 0:
+		// These decision heads read the whole prompt without a KV cache, so the
+		// batch must hold any prompt. llama-server lowers it to the context it loads.
+		if trainCtx := int(kv.ContextLength()); trainCtx > 0 {
+			return trainCtx
+		}
+		return opts.NumCtx
+	case kv.Has("pooling_type") && opts.NumBatch == 0:
+		// Only a model that takes the vector of the last token can read an input in parts.
+		const last = 3
+		if kv.Uint("pooling_type") == last && kv.Bool("attention.causal", true) {
+			return defaultEmbeddingNumBatch
+		}
+		return opts.NumCtx
 	}
-	// These decision heads read the whole prompt without a KV cache, so the
-	// batch must hold any prompt. llama-server lowers it to the context it loads.
-	if trainCtx := int(f.KV().ContextLength()); trainCtx > 0 {
-		return trainCtx
-	}
-	return opts.NumCtx
+	return opts.NumBatch
 }
 
 func boundedNumPredict(numPredict, numCtx int) int {
@@ -762,9 +770,6 @@ func appendLlamaServerLogArgs(params []string) []string {
 func appendBatchArgs(params []string, launch llamaServerLaunchConfig) []string {
 	opts := launch.opts
 	if launch.embedding {
-		if launch.config.FitContext {
-			opts.NumCtx = 0 // it's only the minimum, so it doesn't limit the batch
-		}
 		params = append(params, "--embedding")
 		if batchSize := embeddingBatchSize(opts, launch.numParallel); batchSize > 0 {
 			params = append(params, "-b", strconv.Itoa(batchSize), "-ub", strconv.Itoa(batchSize))

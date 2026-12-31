@@ -935,7 +935,7 @@ func TestSchedCanceledWhileQueued(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		errCh := make(chan error, 1)
 		go func() {
-			_, _, _, err := s.scheduleRunnerForModel(ctx, &Model{ModelPath: "queued"}, nil, nil, nil, nil)
+			_, _, _, err := s.scheduleRunnerForModel(ctx, &Model{ModelPath: "queued"}, nil, nil, nil, nil, 0)
 			errCh <- err
 		}()
 		synctest.Wait()
@@ -2246,7 +2246,7 @@ func TestSchedFitsContextByModelType(t *testing.T) {
 		wantFit bool
 	}{
 		{"text", nil, -1, "", true},
-		{"embeddings", gguftest.KV{"llama.pooling_type": uint32(1)}, -1, "", true},
+		{"embeddings", gguftest.KV{"llama.pooling_type": uint32(1)}, -1, "", false}, // only what their inputs need
 		{"decisions", gguftest.KV{"llama.decision.type": "clef"}, -1, "", true},
 		{"num_gpu keeps it on the CPU", nil, 0, "", true},
 		{"num_gpu keeps part of it on the CPU", nil, 1, "", false},
@@ -2298,6 +2298,8 @@ func TestSchedReusesLoadedContext(t *testing.T) {
 		{"small auto, auto", loaded{6144, chat, true}, chat, true, false},
 		{"small auto, auto with tools", loaded{6144, chat, true}, tools, true, true},
 		{"small auto for tools, auto with tools", loaded{16384, tools, true}, tools, true, false},
+		{"embedding input needs more", loaded{4096, chat, true}, 8192, true, true},
+		{"embedding input needs less", loaded{8192, 8192, true}, chat, true, false},
 		{"explicit, auto", loaded{4096, 0, false}, chat, true, true},
 		{"explicit maximum, auto", loaded{max, 0, false}, chat, true, false},
 		{"auto, same explicit", loaded{22016, chat, true}, 22016, false, false},

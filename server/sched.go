@@ -45,9 +45,6 @@ type LlmRequest struct {
 	// least that the request needs.
 	numCtxAuto bool
 
-	// tools is true when the request has tools, which need a larger context.
-	tools bool
-
 	// loadGPUs are the GPUs that need more free memory after a failed load.
 	loadGPUs []ml.DeviceInfo
 
@@ -239,6 +236,12 @@ func minimumRunnerContextLength(m *Model) int {
 }
 
 func (s *Scheduler) getRunner(c context.Context, m *Model, opts api.Options, sessionDuration *api.Duration, numCtxAuto bool, numBatchAuto bool, shift *bool, tools bool) (chan *runnerRef, chan error) {
+	if numCtxAuto && opts.NumCtx <= 0 {
+		opts.NumCtx = minAutoContext
+		if tools {
+			opts.NumCtx = minAutoContextTools
+		}
+	}
 	opts.NumCtx = max(opts.NumCtx, minimumRunnerContextLength(m))
 
 	req := &LlmRequest{
@@ -251,13 +254,6 @@ func (s *Scheduler) getRunner(c context.Context, m *Model, opts api.Options, ses
 		numCtxAuto:      numCtxAuto,
 		numBatchAuto:    numBatchAuto,
 		shift:           shift,
-		tools:           tools,
-	}
-	if numCtxAuto {
-		req.opts.NumCtx = minAutoContext
-		if tools {
-			req.opts.NumCtx = minAutoContextTools
-		}
 	}
 
 	key := schedulerModelKey(req.model)
@@ -620,15 +616,19 @@ func (s *Scheduler) loadOn(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.
 				return false
 			}
 
+			embedding := f.KV().Has("pooling_type")
 			if req.numCtxAuto {
+				req.opts.NumCtx = effectiveContext(req.opts.NumCtx, modelTrainContext(f))
 				minNumCtx = req.opts.NumCtx
+			}
+			if req.numCtxAuto && !embedding { // those only get what their inputs need
 				// Fit doesn't count the RAM that layers kept off the GPU use, so
 				// those get the minimum. So do all models if fit is turned off.
 				partialGPU = explicitPartialGPUOffload(req.opts, f)
 				fitContext = !partialGPU && !llm.FitDisabled()
 			}
 
-			if completion && req.numBatchAuto {
+			if (completion || embedding) && req.numBatchAuto {
 				req.opts.NumBatch = 0 // automatic
 			}
 
@@ -1419,7 +1419,7 @@ func (runner *runnerRef) reloadReason(ctx context.Context, req *LlmRequest) stri
 			return "an earlier request limited the context, and this one gets the most that fits"
 		}
 		if runner.minNumCtx > 0 && runner.minNumCtx < req.opts.NumCtx && optsExisting.NumCtx < optsNew.NumCtx {
-			return "request has tools, which need a larger context"
+			return "request needs a larger context"
 		}
 		optsNew.NumCtx = optsExisting.NumCtx
 	}

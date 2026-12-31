@@ -2254,6 +2254,28 @@ func TestLlamaServerBatch(t *testing.T) {
 	}
 }
 
+func TestLlamaServerBatchHoldsEmbeddingInput(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		kv       gguftest.KV
+		numBatch int
+		want     int
+	}{
+		{"last token", gguftest.KV{"qwen3.pooling_type": uint32(3)}, 0, 2048},
+		{"last token, reads both ways", gguftest.KV{"qwen3.pooling_type": uint32(3), "qwen3.attention.causal": false}, 0, 8192},
+		{"average of all tokens", gguftest.KV{"qwen3.pooling_type": uint32(1)}, 0, 8192},
+		{"set by the user", gguftest.KV{"qwen3.pooling_type": uint32(1)}, 512, 512},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.kv["general.architecture"] = "qwen3"
+			opts := api.Options{Runner: api.Runner{NumCtx: 8192, NumBatch: tt.numBatch}}
+			if got := LlamaServerBatch(loadTestGGUF(t, tt.kv), opts); got != tt.want {
+				t.Fatalf("batch = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestAppendBatchArgs(t *testing.T) {
 	auto := api.Options{Runner: api.Runner{NumGPU: -1}}
 	vulkan := ml.DeviceInfo{DeviceID: ml.DeviceID{Library: "Vulkan"}}
@@ -2318,14 +2340,6 @@ func TestAppendBatchArgs(t *testing.T) {
 			embedding:   true,
 			numParallel: 2,
 			want:        []string{"--embedding", "-b", "1024", "-ub", "1024"},
-		},
-		{
-			name:        "automatic context does not cap embedding batch",
-			opts:        api.Options{Runner: api.Runner{NumCtx: 4096, NumBatch: 8192}},
-			embedding:   true,
-			fitContext:  true,
-			numParallel: 1,
-			want:        []string{"--embedding", "-b", "8192", "-ub", "8192"},
 		},
 	}
 
