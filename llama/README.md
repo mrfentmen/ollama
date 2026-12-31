@@ -115,9 +115,11 @@ Unless a context length is set, llama-server picks it. With `--fit` it loads the
 largest context that fits in free GPU memory, and moves layers to the CPU only
 if the smallest one doesn't fit. Ollama passes:
 
-- `--fit-ctx`: the smallest context to accept, 4096, or 16384 when a request has
-  tools. A context length set by the user is passed as `-c` instead, which fit
-  doesn't change.
+- `--fit-ctx` sets the minimum context per request to 4096, or 16384 with tools.
+  For a fixed context, Ollama multiplies `num_ctx` or `OLLAMA_CONTEXT_LENGTH` by
+  the parallel request count and passes the total as `-c`. Ollama strips
+  `LLAMA_ARG_CTX_SIZE` from the subprocess environment because it would set a
+  fixed total across all slots and prevent automatic context fitting.
 - `-ub` controls how many prompt tokens to process at once. Ollama uses 1024
   when targeting one GPU and keeps llama-server's default of 512 for multiple
   GPUs or CPU only. Automatic context on Vulkan keeps 1024

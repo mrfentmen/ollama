@@ -91,13 +91,18 @@ fits there itself. If its full context doesn't fit too, the scheduler unloads on
 them at a time until it does. A model that loads after it can still take memory that its
 context hasn't used yet.
 
-`ollama ps` shows how long the context can get before the GPU runs out of memory, and
-`ollama launch` gives agents that number. The MLX runner works it out when it loads a
-model: it measures how much memory each token needs, and divides what is left on the
-GPU by that, without the memory that `OLLAMA_GPU_OVERHEAD` reserves. For example, Qwen
-3.8 27B shows 37k on a 32 GB M6 and 205k on a 64 GB M5 Pro. It never shows less than
-16k, because agents need that. Longer chats still work, but slow down once memory is
-short.
+For chat models on Auto, `ollama ps` shows an estimate of how many tokens fit in
+memory. `ollama launch` can pass that estimate to agents. At load time, MLX sets
+aside `OLLAMA_GPU_OVERHEAD` and divides the remaining GPU memory by the memory
+needed per token. For example, Qwen 3.8 27B
+shows 37k on a 32 GB M6 and 205k on a 64 GB M5 Pro. The estimate has a minimum of
+16k for agents, up to the model's own limit. Longer chats can slow down as memory
+runs low.
+
+Changing `num_ctx` reuses the MLX runner and its KV cache. The context reported
+by `ollama ps` stays at the value chosen at load time. For embeddings, Ollama
+uses the current request's limit or the model's own limit on Auto. A previous
+request's `num_ctx` can't truncate a later input.
 
 MLX can't run part of a model on the CPU, so if the model doesn't fit after unloading
 the others, the user sees:

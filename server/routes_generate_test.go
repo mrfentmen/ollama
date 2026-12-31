@@ -301,6 +301,36 @@ func TestOpenAICompletionsStreamRunnerError(t *testing.T) {
 	}
 }
 
+func TestEmbedMLXIgnoresPreviousContext(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("OLLAMA_MODELS", t.TempDir())
+	t.Setenv("OLLAMA_CONTEXT_LENGTH", "")
+	writeShowManifestVariant(t, "embed-mlx", manifest.RunnerMLX, manifest.FormatSafetensors, model.ConfigV2{
+		ModelFormat:  manifest.FormatSafetensors,
+		Capabilities: []string{string(model.CapabilityEmbedding)},
+		ContextLen:   8192,
+	}, nil)
+
+	s := newServerWithMockRunner(t, &mockRunner{
+		LlamaServer:   &mockLlm{embeddingResp: []float32{1}},
+		contextLength: 512, // requested when the runner was loaded
+		DetokenizeFn: func(context.Context, []int) (string, error) {
+			return "", errors.New("unexpected truncation")
+		},
+	})
+	for _, truncate := range []bool{true, false} {
+		w := createRequest(t, s.EmbedHandler, api.EmbedRequest{
+			Model:    "embed-mlx",
+			Runner:   manifest.RunnerMLX,
+			Input:    strings.Repeat("word ", 1024),
+			Truncate: &truncate,
+		})
+		if w.Code != http.StatusOK {
+			t.Errorf("truncate=%v: %d %s", truncate, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestEmbeddingHandlersUseRunnerSelection(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("OLLAMA_MODELS", t.TempDir())

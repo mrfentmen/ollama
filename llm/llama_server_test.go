@@ -1602,6 +1602,7 @@ func TestSetupLlamaServerCommandEnv(t *testing.T) {
 	pathEnv := llamaServerLibraryPathEnv()
 	userLibDir := t.TempDir()
 	t.Setenv(pathEnv, userLibDir)
+	t.Setenv("LLAMA_ARG_CTX_SIZE", "4096")
 
 	cmd := exec.Command("echo")
 	SetupLlamaServerCommandEnv(cmd, exe, []string{ml.LibOllamaPath, gpuDir}, map[string]string{"OLLAMA_DEBUG": "1"})
@@ -1619,6 +1620,9 @@ func TestSetupLlamaServerCommandEnv(t *testing.T) {
 	}
 	if got, ok := env["GGML_BACKEND_PATH"]; ok {
 		t.Fatalf("GGML_BACKEND_PATH = %q, want it unset", got)
+	}
+	if got, ok := env["LLAMA_ARG_CTX_SIZE"]; ok {
+		t.Fatalf("LLAMA_ARG_CTX_SIZE = %q, want it unset", got)
 	}
 	if got := env["OLLAMA_DEBUG"]; got != "1" {
 		t.Fatalf("OLLAMA_DEBUG = %q, want %q", got, "1")

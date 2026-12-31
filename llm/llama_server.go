@@ -641,6 +641,12 @@ func SetupLlamaServerCommandEnv(cmd *exec.Cmd, exe string, gpuLibs []string, ext
 			cmd.Env = append(cmd.Env, key+"="+val)
 		}
 	}
+
+	// An inherited -c disables context fitting and splits that size across all slots.
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(key, "LLAMA_ARG_CTX_SIZE")
+	})
 }
 
 func llamaServerLibraryPathEnv() string {

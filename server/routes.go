@@ -278,7 +278,7 @@ func (s *Server) scheduleRunnerForModel(ctx context.Context, m *Model, caps []mo
 		return nil, nil, nil, ctx.Err()
 	}
 
-	if numCtxAuto {
+	if numCtxAuto && !m.IsMLX() {
 		if numCtx := runner.llama.ContextLength(); numCtx > 0 {
 			opts.NumCtx = numCtx
 		}
