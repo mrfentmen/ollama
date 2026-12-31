@@ -99,10 +99,9 @@ shows 37k on a 32 GB M6 and 205k on a 64 GB M5 Pro. The estimate has a minimum o
 16k for agents, up to the model's own limit. Longer chats can slow down as memory
 runs low.
 
-Changing `num_ctx` reuses the MLX runner and its KV cache. The context reported
-by `ollama ps` stays at the value chosen at load time. For embeddings, Ollama
-uses the current request's limit or the model's own limit on Auto. A previous
-request's `num_ctx` can't truncate a later input.
+A request's `num_ctx` doesn't change how an MLX model is loaded, or what `ollama ps`
+shows and agents use. It only limits that request's own embedding input. To set what
+`ollama ps` shows, use `OLLAMA_CONTEXT_LENGTH` or `num_ctx` in the Modelfile.
 
 MLX can't run part of a model on the CPU, so if the model doesn't fit after unloading
 the others, the user sees:

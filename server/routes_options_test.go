@@ -130,6 +130,43 @@ func TestNumCtxIsAutomaticUnlessSet(t *testing.T) {
 	}
 }
 
+func TestMLXLoadsWithDefaultContext(t *testing.T) {
+	request := map[string]any{"num_ctx": float64(512)}
+	for _, tt := range []struct {
+		name     string
+		env      string
+		model    map[string]any
+		wantAuto bool
+		want     int
+	}{
+		{"most that fits", "", nil, true, minAutoContext},
+		{"set for the server", "32768", nil, false, 32768},
+		{"set in the model", "32768", map[string]any{"num_ctx": float64(8192)}, false, 8192},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OLLAMA_CONTEXT_LENGTH", tt.env)
+			s := &Server{sched: InitScheduler(t.Context())}
+			m := &Model{Config: model.ConfigV2{ModelFormat: "safetensors"}, Options: tt.model}
+			loaded := make(chan *LlmRequest, 1)
+			go func() {
+				req := <-s.sched.pendingReqCh
+				loaded <- req
+				req.successCh <- &runnerRef{llama: &mockLlm{}}
+			}()
+			_, _, opts, err := s.scheduleRunnerForModel(t.Context(), m, nil, request, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if req := <-loaded; req.numCtxAuto != tt.wantAuto || req.opts.NumCtx != tt.want {
+				t.Errorf("loaded with automatic = %v and %d tokens, want %v and %d", req.numCtxAuto, req.opts.NumCtx, tt.wantAuto, tt.want)
+			}
+			if opts.NumCtx != 512 {
+				t.Errorf("the request has %d tokens, want 512", opts.NumCtx)
+			}
+		})
+	}
+}
+
 func TestModelOptionsGenerationDefaultsPriority(t *testing.T) {
 	m := &Model{
 		GenerationDefaults: model.GenerationDefaults{

@@ -18,7 +18,7 @@ Web search, agents and coding tools work best with at least 64k tokens. If `olla
 
 Set `num_ctx` for one request or `OLLAMA_CONTEXT_LENGTH` to change the default. With llama.cpp, each parallel request gets that context, up to the model's maximum. A larger context can move some layers to the CPU and slow down generation.
 
-MLX reuses the loaded model and its cache when `num_ctx` changes. An embedding request can set a shorter limit without affecting later requests.
+With MLX, `num_ctx` in a request doesn't load the model again or change what `ollama ps` shows. An embedding request can use it to read less of its input.
 
 Cloud models are set to their maximum context length by default.
 
