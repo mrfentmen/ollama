@@ -1271,91 +1271,54 @@ func (s *Server) EmbedHandler(c *gin.Context) {
 		return tokens, adjustTokenLimit(tokens, ctxLen), nil
 	}
 
-	truncateInputToLimit := func(text string, limit int) (string, bool, error) {
-		tokens, ctxLen, err := inputTokensAndContext(text)
-		if err != nil {
-			return "", false, err
-		}
-		if limit > 0 {
-			ctxLen = min(ctxLen, adjustTokenLimit(tokens, limit))
-		}
-
-		if ctxLen <= 0 {
-			return "", false, fmt.Errorf("input after truncation exceeds maximum context length")
-		}
-		if len(tokens) <= ctxLen {
-			return text, false, nil
-		}
-
-		truncated, err := r.Detokenize(ctx, tokens[:ctxLen])
-		if err != nil {
-			return "", false, err
-		}
-		return truncated, true, nil
+	// cut returns the text of the first n tokens, without a character cut in half.
+	cut := func(tokens []int, n int) (string, error) {
+		text, err := r.Detokenize(ctx, tokens[:n])
+		return strings.TrimRight(text, "\ufffd"), err
 	}
 
-	truncateInput := func(text string) (string, bool, error) {
-		return truncateInputToLimit(text, 0)
-	}
-
-	embedWithRetry := func(item embedInput) ([]float32, int, error) {
+	truncate := req.Truncate == nil || *req.Truncate
+	embed := func(item embedInput) ([]float32, int, error) {
 		text := item.text
-		if req.Truncate != nil && !*req.Truncate {
-			tokens, ctxLen, err := inputTokensAndContext(text)
-			if err != nil {
-				return nil, 0, err
-			}
-			if ctxLen <= 0 {
-				return nil, 0, fmt.Errorf("input after truncation exceeds maximum context length")
-			}
-			if len(tokens) > ctxLen {
+		tokens, limit, err := inputTokensAndContext(text)
+		if err != nil {
+			return nil, 0, err
+		}
+		if limit <= 0 {
+			return nil, 0, fmt.Errorf("input after truncation exceeds maximum context length")
+		}
+		if len(tokens) > limit {
+			if !truncate {
 				return nil, 0, api.StatusError{
 					StatusCode:   http.StatusBadRequest,
 					ErrorMessage: "the input length exceeds the context length",
 				}
 			}
-		} else {
-			var err error
-			text, _, err = truncateInput(text)
-			if err != nil {
+			if text, err = cut(tokens, limit); err != nil {
 				return nil, 0, err
 			}
 		}
 
-		emb, tokCount, err := r.Embedding(ctx, text, item.media)
-		if err == nil {
-			return emb, tokCount, nil
-		}
-
-		// Only a runner 413 (input over context length) justifies a truncation
-		// retry. Everything else — 400 media validation, marker mismatches,
-		// malformed payloads — belongs to the caller unchanged.
-		var serr api.StatusError
-		if !errors.As(err, &serr) || serr.StatusCode != http.StatusRequestEntityTooLarge {
-			return nil, 0, err
-		}
-		if req.Truncate != nil && !*req.Truncate {
-			return nil, 0, err
-		}
-
-		truncated, ok, terr := truncateInputToLimit(text, opts.NumBatch)
-		if terr != nil {
-			return nil, 0, terr
-		}
-		if !ok {
-			// Nothing to truncate. For plain text that means the runner
-			// rejected input the server-side limit accepted (e.g. a
-			// physical-batch clamp), so keep the truncation-family error the
-			// API contract encodes. For media items the overflow came from
-			// media expansion past the text the truncator sees, so the
-			// runner's 413 is the honest error.
-			if len(item.media) == 0 {
-				return nil, 0, fmt.Errorf("input exceeds maximum context length and cannot be truncated further")
+		emb, count, err := r.Embedding(ctx, text, item.media)
+		for range 3 {
+			var tooLong errtypes.PromptTooLongError
+			if !truncate || !errors.As(err, &tooLong) {
+				break
 			}
-			return nil, 0, err
+			// The runner can take less than the model declares, and media have tokens too.
+			if tokens, err = r.Tokenize(ctx, text); err != nil {
+				return nil, 0, err
+			}
+			keep := len(tokens) - (tooLong.PromptTokens - tooLong.ContextLength)
+			if keep <= 0 {
+				return nil, 0, tooLong
+			}
+			if text, err = cut(tokens, keep); err != nil {
+				return nil, 0, err
+			}
+			emb, count, err = r.Embedding(ctx, text, item.media)
 		}
-
-		return r.Embedding(ctx, truncated, item.media)
+		return emb, count, err
 	}
 
 	var g errgroup.Group
@@ -1363,7 +1326,7 @@ func (s *Server) EmbedHandler(c *gin.Context) {
 	var totalTokens uint64
 	for i, item := range input {
 		g.Go(func() error {
-			embedding, tokenCount, err := embedWithRetry(item)
+			embedding, tokenCount, err := embed(item)
 			if err != nil {
 				return err
 			}

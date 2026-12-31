@@ -2874,8 +2874,7 @@ func (s *llamaServerRunner) Embedding(ctx context.Context, input string, media [
 	}
 
 	if resp.StatusCode >= 400 {
-		statusCode, errMsg := normalizeEmbeddingError(resp.StatusCode, body)
-		return nil, 0, api.StatusError{StatusCode: statusCode, ErrorMessage: errMsg}
+		return nil, 0, embeddingError(resp.StatusCode, body)
 	}
 
 	// With "input" field, llama-server returns OAI-compatible format:
@@ -2928,22 +2927,32 @@ func (s *llamaServerRunner) Embedding(ctx context.Context, input string, media [
 	return embedding, 0, nil
 }
 
-func normalizeEmbeddingError(statusCode int, body []byte) (int, string) {
+func embeddingError(statusCode int, body []byte) error {
 	raw := strings.TrimSpace(string(body))
 	errMsg := extractLlamaServerErrorMessage(body)
 	if errMsg == "" {
 		errMsg = raw
 	}
-
-	if isEmbeddingInputLimitError(errMsg) || isEmbeddingInputLimitError(raw) {
-		// 413 (Request Entity Too Large) distinguishes "input too long" from
-		// other 400s so the server's truncate-and-retry path can tell a real
-		// length problem apart from unrelated validation.
-		return http.StatusRequestEntityTooLarge, "the input length exceeds the context length"
+	if !isEmbeddingInputLimitError(errMsg) && !isEmbeddingInputLimitError(raw) {
+		return api.StatusError{StatusCode: statusCode, ErrorMessage: errMsg}
 	}
 
-	return statusCode, errMsg
+	const message = "the input length exceeds the context length"
+	// For example "input (5057 tokens) is too large to process. increase the physical
+	// batch size (current batch size: 2048)".
+	counts := numberRegex.FindAllString(errMsg, -1)
+	if len(counts) < 2 {
+		return api.StatusError{StatusCode: http.StatusRequestEntityTooLarge, ErrorMessage: message}
+	}
+	tokens, _ := strconv.Atoi(counts[0])
+	limit, _ := strconv.Atoi(counts[len(counts)-1])
+	if strings.Contains(errMsg, "exceeds the available context") {
+		limit-- // it keeps one token free
+	}
+	return errtypes.PromptTooLongError{PromptTokens: tokens, ContextLength: limit, Message: message}
 }
+
+var numberRegex = regexp.MustCompile(`\d+`)
 
 func extractLlamaServerErrorMessage(body []byte) string {
 	var resp struct {

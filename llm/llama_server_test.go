@@ -2167,7 +2167,7 @@ func TestLlamaServerEmbeddingTooLargeError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	// Should be normalized to 413 for the embed handler's truncation retry
+	// Without token counts there is nothing to cut by
 	var statusErr api.StatusError
 	if !errors.As(err, &statusErr) {
 		t.Fatalf("expected api.StatusError, got %T: %v", err, err)
@@ -3104,20 +3104,33 @@ func setFlashAttentionEnv(t *testing.T, value string, set bool) {
 	os.Unsetenv("OLLAMA_FLASH_ATTENTION")
 }
 
-func TestNormalizeEmbeddingError(t *testing.T) {
+func TestEmbeddingError(t *testing.T) {
 	tests := []struct {
 		name       string
 		statusCode int
 		body       string
 		wantStatus int
 		wantMsg    string
+		wantTokens int
+		wantLimit  int
 	}{
 		{
 			name:       "physical batch size",
-			statusCode: http.StatusInternalServerError,
-			body:       `{"error":{"code":500,"message":"input (103 tokens) is too large to process. increase the physical batch size (current batch size: 30)"}}`,
-			wantStatus: http.StatusRequestEntityTooLarge,
+			statusCode: http.StatusBadRequest,
+			body:       `{"error":{"code":400,"message":"input (103 tokens) is too large to process. increase the physical batch size (current batch size: 30)"}}`,
+			wantStatus: http.StatusBadRequest,
 			wantMsg:    "the input length exceeds the context length",
+			wantTokens: 103,
+			wantLimit:  30,
+		},
+		{
+			name:       "context of a model that reads inputs whole",
+			statusCode: http.StatusBadRequest,
+			body:       `{"error":{"code":400,"message":"input (9000 tokens) is larger than the max context size (8192 tokens). skipping"}}`,
+			wantStatus: http.StatusBadRequest,
+			wantMsg:    "the input length exceeds the context length",
+			wantTokens: 9000,
+			wantLimit:  8192,
 		},
 		{
 			name:       "context length string error",
@@ -3130,8 +3143,10 @@ func TestNormalizeEmbeddingError(t *testing.T) {
 			name:       "available context",
 			statusCode: http.StatusBadRequest,
 			body:       `{"error":{"message":"request (302 tokens) exceeds the available context size (256 tokens), try increasing it"}}`,
-			wantStatus: http.StatusRequestEntityTooLarge,
+			wantStatus: http.StatusBadRequest,
 			wantMsg:    "the input length exceeds the context length",
+			wantTokens: 302,
+			wantLimit:  255,
 		},
 		{
 			name:       "unrelated error",
@@ -3144,12 +3159,15 @@ func TestNormalizeEmbeddingError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status, msg := normalizeEmbeddingError(tt.statusCode, []byte(tt.body))
-			if status != tt.wantStatus {
-				t.Fatalf("status = %d, want %d", status, tt.wantStatus)
+			err := embeddingError(tt.statusCode, []byte(tt.body))
+			var status api.StatusError
+			if !errors.As(err, &status) || status.StatusCode != tt.wantStatus || status.ErrorMessage != tt.wantMsg {
+				t.Fatalf("got %#v, want %d %q", err, tt.wantStatus, tt.wantMsg)
 			}
-			if msg != tt.wantMsg {
-				t.Fatalf("message = %q, want %q", msg, tt.wantMsg)
+			var tooLong errtypes.PromptTooLongError
+			errors.As(err, &tooLong)
+			if tooLong.PromptTokens != tt.wantTokens || tooLong.ContextLength != tt.wantLimit {
+				t.Fatalf("got %d tokens of %d, want %d of %d", tooLong.PromptTokens, tooLong.ContextLength, tt.wantTokens, tt.wantLimit)
 			}
 		})
 	}
